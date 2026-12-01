@@ -58,6 +58,12 @@ Pick one:
   2. `gpg --decrypt careeros-<date>.dump.gpg > careeros.dump` (enter the passphrase).
   3. `pg_restore --no-owner --dbname "<throwaway database URL>" careeros.dump`. Never point this at production.
 
+## 6b. Supabase security warning ("Table publicly accessible", RLS disabled)
+Supabase publishes every table in the `public` schema through its Data API to anyone with the project's public "anon" key. CareerOS never uses that API (the backend connects directly with the private connection string), and since Dec 2026 every deploy turns on Row-Level Security for all tables, so the API sees no rows and can't write.
+- [ ] After the deploy, Supabase dashboard → your project → **Advisors → Security** → re-run the checks: the `rls_disabled_in_public` errors should be gone.
+- [ ] Optional, closes the door entirely: Supabase dashboard → **Project Settings → Data API** → turn the Data API off (or remove `public` from the exposed schemas). Nothing in CareerOS uses it.
+- [ ] Never put the Supabase **service_role** key anywhere in CareerOS; it bypasses RLS. CareerOS needs only `CAREEROS_DATABASE_URL`.
+
 ## 7. AI provider decision
 - [ ] Decide whether Groq's free tier is enough. Staged generation (Nov 2026) fits its output caps, but its per-minute limits make big roadmaps slow (about a minute for a typical goal, several for a large career change). Options: a paid Groq tier, or a different provider via `CAREEROS_AI_*` variables. No code change needed either way.
 - [ ] Before switching, compare locally: put the new model's settings and key in `backend/.env`, then run `uv run python evals/run_live.py --limit 1 --confirm-live --strategy staged` (and `--strategy single`). It prints quality score, milestones, steps, tokens and time.
