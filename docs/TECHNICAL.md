@@ -191,6 +191,14 @@ malformed skill fails at startup. Each roadmap's `prompt_version` records the sk
 name and a content hash (for example `roadmap-schema-1.0-compatible-11+roadmap-mentor@1a2b3c4d`).
 Skills load only from the repository, never from a URL.
 
+Database security: `python -m app.cli.migrate` (the container start command) turns on
+Row-Level Security for every table in the `public` schema after migrating, on every start, so
+new tables are covered automatically. No policies are created: Supabase's Data API roles
+(`anon`, `authenticated`) therefore see no rows and cannot write, while the backend, which
+connects as the tables' owner, is exempt from RLS. Checked on Postgres with a non-superuser
+owner (Dec 2026). Don't add a superuser-only or `FORCE ROW LEVEL SECURITY` change without
+re-checking that the backend can still read its tables.
+
 Production `auto` mode activates the configured provider only when the generic
 backend secret is present. A provider or quality failure switches the entire request
 to the deterministic quality-checked provider; partial live-provider drafts are

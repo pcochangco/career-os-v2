@@ -7,6 +7,12 @@ whole site down (the old image can never boot), so this logs a warning and lets 
 Our migrations are additive, so older code keeps working against a newer schema.
 
 Every other migration error still fails startup, as before.
+
+After migrating it turns on Row-Level Security for every table in the ``public`` schema that
+doesn't have it. Supabase exposes ``public`` through its Data API (PostgREST) to anyone with
+the project's public "anon" key; with RLS on and no policies, that API sees nothing. CareerOS
+itself connects as the tables' owner, which Postgres exempts from RLS, so the app is
+unaffected. Running it on every start covers tables added by later migrations.
 """
 
 import logging
@@ -16,7 +22,7 @@ from pathlib import Path
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 
 from alembic import command
 from app.core.config import get_settings
@@ -38,6 +44,47 @@ def unknown_database_revisions(config: Config, database_url: str) -> set[str]:
     return current - known
 
 
+def enable_row_level_security(database_url: str) -> list[str]:
+    """Turn on RLS for every public table that lacks it; returns the tables changed.
+
+    Postgres only (tests use SQLite). Idempotent: tables that already have RLS are skipped.
+    """
+    engine = create_engine(database_url)
+    try:
+        if engine.dialect.name != "postgresql":
+            return []
+        quote = engine.dialect.identifier_preparer.quote
+        with engine.begin() as connection:
+            tables = connection.scalars(
+                text(
+                    "SELECT tablename FROM pg_tables "
+                    "WHERE schemaname = 'public' AND NOT rowsecurity ORDER BY tablename"
+                )
+            ).all()
+            for table in tables:
+                connection.execute(
+                    text(f"ALTER TABLE public.{quote(table)} ENABLE ROW LEVEL SECURITY")
+                )
+        return list(tables)
+    finally:
+        engine.dispose()
+
+
+def secure_tables(database_url: str) -> None:
+    """Never blocks startup: a failure is logged loudly so it gets fixed."""
+    # Alembic's logging config (env.py) disables loggers that existed before it ran and sets
+    # the root level to WARNING; restore ours so this outcome is always visible.
+    logger.disabled = False
+    logger.setLevel(logging.INFO)
+    try:
+        changed = enable_row_level_security(database_url)
+    except Exception:
+        logger.exception("Could not enable Row-Level Security on public tables")
+        return
+    if changed:
+        logger.info("Enabled Row-Level Security on: %s", ", ".join(changed))
+
+
 def run(config: Config | None = None, database_url: str | None = None) -> str:
     """Upgrade to head. Returns "upgraded" or "skipped_database_ahead"."""
     config = config or Config(str(ALEMBIC_INI))
@@ -49,8 +96,10 @@ def run(config: Config | None = None, database_url: str | None = None) -> str:
             "newer than this code. Skipping migrations and starting anyway.",
             ", ".join(sorted(unknown)),
         )
+        secure_tables(database_url)
         return "skipped_database_ahead"
     command.upgrade(config, "head")
+    secure_tables(database_url)
     return "upgraded"
 
 
